@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin";
-import type { SwarmBoardDB } from "./db.js";
+import { KILL_LOCK_GRACE_MS, type SwarmBoardDB } from "./db.js";
 import { checkPendingWakePosts, parseMentionsFromText } from "./mentions.js";
 import { formatModelSpec, listAvailableModels } from "./models.js";
 import { hasFreshVerifierPass } from "./monitor.js";
@@ -644,9 +644,10 @@ export async function registerSwarmTools(
                 cleanupWorkspace,
               };
               // Safety net: if the session never quiesces (e.g. the runtime
-              // never emits tool.success/failed) release the locks after 15s.
-              // The workspace is intentionally left in place: a tool may still
-              // be running in it, and it is reclaimed on swarm completion.
+              // never emits tool.success/failed) release the locks after the
+              // shared kill grace period. The workspace is intentionally left
+              // in place: a tool may still be running in it, and it is reclaimed
+              // on swarm completion.
               entry.timer = setTimeout(() => {
                 if (deps.pendingKillCleanup.get(t.id) !== entry) return;
                 deps.pendingKillCleanup.delete(t.id);
@@ -655,7 +656,7 @@ export async function registerSwarmTools(
                 } catch {
                   // Best-effort deferred cleanup
                 }
-              }, 15_000);
+              }, KILL_LOCK_GRACE_MS);
               entry.timer.unref?.();
               deps.pendingKillCleanup.set(t.id, entry);
             }

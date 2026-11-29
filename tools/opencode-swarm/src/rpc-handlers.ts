@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin";
 import { randomBytes } from "node:crypto";
-import type { SwarmBoardDB } from "./db.js";
+import { KILL_LOCK_GRACE_MS, type SwarmBoardDB } from "./db.js";
 import { formatModelSpec, listAvailableModels, resolveAndValidateModel } from "./models.js";
 import type { SwarmChangedEvent, UninstallResult, UninstallSelection } from "./rpc.js";
 import type { MemberRole, ModelSelection, PendingKillCleanupEntry } from "./types.js";
@@ -415,8 +415,9 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
           cleanupWorkspace,
         };
         // Safety net: if the session never quiesces (e.g. the runtime never
-        // emits tool.success/failed) release the locks after 15s. The workspace
-        // is intentionally left in place: a tool may still be running in it.
+        // emits tool.success/failed) release the locks after the shared kill
+        // grace period. The workspace is intentionally left in place: a tool
+        // may still be running in it.
         entry.timer = setTimeout(() => {
           if (deps.pendingKillCleanup.get(target.id) !== entry) return;
           deps.pendingKillCleanup.delete(target.id);
@@ -425,7 +426,7 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
           } catch {
             // Best-effort deferred cleanup
           }
-        }, 15_000);
+        }, KILL_LOCK_GRACE_MS);
         entry.timer.unref?.();
         deps.pendingKillCleanup.set(target.id, entry);
       }

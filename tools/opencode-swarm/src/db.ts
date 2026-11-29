@@ -31,7 +31,7 @@ import {
  * The kill path releases locks itself once the tools quiesce, so this grace
  * period only matters for the never-quiesces safety net.
  */
-const KILL_LOCK_GRACE_MS = 60_000;
+export const KILL_LOCK_GRACE_MS = 60_000;
 
 export interface PendingProvisionRow {
   id: number;

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import swarmRuntimePlugin from "../index.js";
-import { openSqliteDatabase, SwarmBoardDB } from "../src/db.js";
+import { KILL_LOCK_GRACE_MS, openSqliteDatabase, SwarmBoardDB } from "../src/db.js";
 
 async function seedOrphanSwarm(
   dbPath: string,
@@ -979,10 +979,26 @@ describe("Swarm Runtime E2E (1:1 Antigravity + Review 3 Gate)", () => {
         sessionID: workerSession,
       });
 
-      const killRes = JSON.parse(
-        (await swarmTool.execute({ action: "kill", name: "w1" }, { sessionID: "sess_coord" })).content,
-      );
+      const realSetTimeout = globalThis.setTimeout;
+      const scheduledDelays: number[] = [];
+      globalThis.setTimeout = ((handler: TimerHandler, delay?: number, ...args: any[]) => {
+        scheduledDelays.push(Number(delay));
+        return (realSetTimeout as unknown as (handler: TimerHandler, delay?: number, ...args: any[]) => unknown)(
+          handler,
+          delay,
+          ...args,
+        );
+      }) as unknown as typeof setTimeout;
+      let killRes: { ok: boolean };
+      try {
+        killRes = JSON.parse(
+          (await swarmTool.execute({ action: "kill", name: "w1" }, { sessionID: "sess_coord" })).content,
+        );
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+      }
       expect(killRes.ok).toBe(true);
+      expect(scheduledDelays).toContain(KILL_LOCK_GRACE_MS);
 
       // Mechanism B: execution.interrupted must NOT fake quiescence for a
       // session with deferred kill cleanup; the lock must survive it.
