@@ -197,6 +197,7 @@ const PRELOAD_JS = `(() => {
     window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', applyTheme);
   }
   window.addEventListener('message', (event) => {
+    if (event.source !== window.parent && event.source !== window.opener) return;
     const data = event && event.data;
     if (!data || data.type !== 'swarm:theme') return;
     if (data.mode === 'light' || data.mode === 'dark') {
@@ -205,7 +206,7 @@ const PRELOAD_JS = `(() => {
     }
     if (data.tokens && typeof data.tokens === 'object') {
       for (const [k, v] of Object.entries(data.tokens)) {
-        if (typeof v === 'string' && v.trim()) {
+        if (typeof k === 'string' && k.startsWith('--') && typeof v === 'string' && v.trim()) {
           root.style.setProperty(k, v.trim());
         }
       }

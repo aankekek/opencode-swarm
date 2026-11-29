@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { startBoardServer, type BoardServerDeps } from "../src/board-server.js";
 import { createRpcHandlers, type RpcHandlerDeps } from "../src/rpc-handlers.js";
 import { openSqliteDatabase, SwarmBoardDB } from "../src/db.js";
@@ -298,6 +299,52 @@ describe("board-server", () => {
         expect(res.headers.get("content-security-policy")).toContain("default-src 'self'");
         expect(res.headers.get("referrer-policy")).toBe("no-referrer");
       }
+    } finally {
+      await handle.close();
+      sqlite.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("preload accepts theme messages only from parent/opener and only CSS variables", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "swarm-board-preload-"));
+    const { sqlite, deps } = await createTestDeps(dir);
+    const handle = await startBoardServer(deps, 0);
+    try {
+      const source = await (await fetch(`http://127.0.0.1:${handle.port}/preload.js`)).text();
+      const applied: string[] = [];
+      let listener: ((event: unknown) => void) | undefined;
+      const parent = {};
+      const window = {
+        parent,
+        opener: null,
+        location: { search: "", origin: "http://127.0.0.1" },
+        addEventListener: (_type: string, fn: (event: unknown) => void) => {
+          listener = fn;
+        },
+      };
+      const document = {
+        documentElement: {
+          dataset: {} as Record<string, string>,
+          style: {
+            colorScheme: "",
+            setProperty: (key: string, value: string) => applied.push(`${key}=${value}`),
+          },
+        },
+      };
+      runInNewContext(source, { window, document, URLSearchParams, Headers });
+      applied.length = 0;
+
+      listener?.({
+        source: parent,
+        data: { type: "swarm:theme", mode: "light", tokens: { "--background": "#fff", display: "none" } },
+      });
+      expect(applied).toEqual(["--background=#fff"]);
+      expect(document.documentElement.dataset.theme).toBe("light");
+
+      applied.length = 0;
+      listener?.({ source: {}, data: { type: "swarm:theme", tokens: { "--background": "#000" } } });
+      expect(applied).toEqual([]);
     } finally {
       await handle.close();
       sqlite.close();
