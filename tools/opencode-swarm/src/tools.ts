@@ -1000,7 +1000,11 @@ export async function registerSwarmTools(
         }
 
         const since = typeof input.since === "number" ? input.since : caller.last_read_seq;
-        const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+        const rawLimit = input.limit ?? 50;
+        if (typeof rawLimit !== "number" || !Number.isInteger(rawLimit) || rawLimit < 1) {
+          return toolJson({ ok: false, error: "limit must be a positive integer" });
+        }
+        const limit = Math.min(rawLimit, 200);
         const isGlobal = caller.role === "coordinator" || caller.role === "monitor" || caller.role === "narrator";
         const myChannels = db.getMemberChannels(caller.swarm_id, caller.id);
 

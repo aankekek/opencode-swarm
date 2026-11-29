@@ -1070,6 +1070,26 @@ describe("SWARM_RPC_DEF and RPC bridge", () => {
     });
   });
 
+  test("read_board rejects fractional and non-numeric limits before SQLite", async () => {
+    await withBridgeHarness(async ({ registeredTools }) => {
+      const swarmTool = registeredTools.get("swarm")!;
+      const readTool = registeredTools.get("read_board")!;
+      const toolCtx = { sessionID: "coord-sess-1" };
+      await swarmTool.execute({ action: "title", title: "Read limit validation" }, toolCtx);
+
+      for (const limit of [1.5, Number.NaN, 0, -1, "2"]) {
+        const result = parseToolResult(await readTool.execute({ limit }, toolCtx));
+        expect(result.ok).toBe(false);
+        expect(String(result.error)).toContain("positive integer");
+      }
+
+      const valid = parseToolResult(await readTool.execute({ limit: 1 }, toolCtx));
+      expect(Array.isArray(valid.posts)).toBe(true);
+      const clamped = parseToolResult(await readTool.execute({ limit: 201 }, toolCtx));
+      expect(Array.isArray(clamped.posts)).toBe(true);
+    });
+  });
+
   test("single worker can group multiple task_ids and mark all done together", async () => {
     await withBridgeHarness(async ({ registeredTools }) => {
       const swarmTool = registeredTools.get("swarm")!;
