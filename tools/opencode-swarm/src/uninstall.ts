@@ -301,6 +301,12 @@ function collectConfigCandidates(env: {
   return { globalFiles, projectFiles };
 }
 
+const SWARM_TEMP_ARTIFACTS = ["board.db", ".swarm-dircopy", "members.json", "board.jsonl"] as const;
+
+function hasSwarmOwnershipArtifact(dir: string): boolean {
+  return SWARM_TEMP_ARTIFACTS.some((name) => existsSync(join(dir, name)));
+}
+
 function listMatchingTempItems(tempDir: string): UninstallPlanItem[] {
   const items: UninstallPlanItem[] = [];
   let entries;
@@ -312,21 +318,21 @@ function listMatchingTempItems(tempDir: string): UninstallPlanItem[] {
 
   for (const entry of entries) {
     const name = entry.name;
-    // A bare "opencode" dir is not ours: it may be a user-owned temp folder.
-    const matches =
-      /^swarm-/i.test(name) ||
-      /^dump_.*\.ts$/i.test(name) ||
-      /^smoke.*\.ts$/i.test(name) ||
-      /^opencode-debug\.json$/i.test(name);
-    if (!matches) continue;
-
     const full = join(tempDir, name);
-    const isDir = entry.isDirectory();
+    // The OS temp root is shared. A swarm-* directory is ours only when it
+    // carries an artifact written by the runtime; a matching name alone is not
+    // ownership evidence. Broad dump_*.ts / smoke*.ts patterns are deliberately
+    // not swept from this shared root.
+    const ownedSwarmDir =
+      entry.isDirectory() && /^swarm-/i.test(name) && hasSwarmOwnershipArtifact(full);
+    const exactDebugFile = entry.isFile() && /^opencode-debug\.json$/i.test(name);
+    if (!ownedSwarmDir && !exactDebugFile) continue;
+
     items.push({
       path: full,
-      kind: isDir ? "delete-dir" : "delete-file",
-      detail: isDir ? "Temporary directory" : "Temporary file",
-      sizeBytes: isDir ? getDirSizeBounded(full, 500) : undefined,
+      kind: ownedSwarmDir ? "delete-dir" : "delete-file",
+      detail: ownedSwarmDir ? "Verified swarm temporary directory" : "Temporary debug file",
+      sizeBytes: ownedSwarmDir ? getDirSizeBounded(full, 500) : undefined,
     });
   }
 
@@ -480,8 +486,8 @@ export function buildUninstallPlan(env?: UninstallEnvOptions): UninstallPlan {
     {
       id: "tempFiles",
       title: "5. Temporary Files",
-      description: "Delete swarm-*, dump_*.ts, smoke*.ts, and opencode-debug.json (unrelated temp dirs are kept).",
-      defaultChecked: true,
+      description: "Opt-in: delete only verified swarm-* temp directories and exact opencode-debug.json files.",
+      defaultChecked: false,
       items: tempItems,
     },
   ];

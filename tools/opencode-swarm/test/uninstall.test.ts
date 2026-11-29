@@ -107,9 +107,13 @@ describe("Swarm Uninstall Checklist & Complete Removal", () => {
       writeFileSync(join(pluginRoot, "node_modules", "pkg", "index.js"), "// dep\n", "utf8");
       writeFileSync(join(pluginRoot, "package.json"), '{"name":"swarm-runtime"}\n', "utf8");
 
-      // Temp files (matching + unrelated file that must survive)
+      // Temp files: only a swarm-* directory with a runtime ownership artifact
+      // and the exact debug filename are eligible. Generic names must survive.
       mkdirSync(join(tempDir, "swarm-probe-1"), { recursive: true });
       writeFileSync(join(tempDir, "swarm-probe-1", "a.txt"), "x", "utf8");
+      writeFileSync(join(tempDir, "swarm-probe-1", "board.jsonl"), "{}\n", "utf8");
+      mkdirSync(join(tempDir, "swarm-unrelated"), { recursive: true });
+      writeFileSync(join(tempDir, "swarm-unrelated", "notes.txt"), "keep\n", "utf8");
       writeFileSync(join(tempDir, "dump_test.ts"), "console.log(1)\n", "utf8");
       writeFileSync(join(tempDir, "smoke1.ts"), "console.log(2)\n", "utf8");
       writeFileSync(join(tempDir, "opencode-debug.json"), "{}\n", "utf8");
@@ -135,8 +139,12 @@ describe("Swarm Uninstall Checklist & Complete Removal", () => {
       expect(byId.get("gitWorktreesAndBranches")!.items.some((i) => i.kind === "git-branch" && i.path === "swarm/sw_1425c701/beta")).toBe(true);
       expect(byId.get("runtimeData")!.items.length).toBe(1);
       expect(byId.get("buildArtifacts")!.items.length).toBe(2);
-      expect(byId.get("tempFiles")!.items.length).toBe(4);
+      expect(byId.get("tempFiles")!.items.length).toBe(2);
+      expect(byId.get("tempFiles")!.defaultChecked).toBe(false);
       expect(byId.get("tempFiles")!.items.some((i) => i.path === unrelatedTempDir)).toBe(false);
+      expect(byId.get("tempFiles")!.items.some((i) => i.path === join(tempDir, "swarm-unrelated"))).toBe(false);
+      expect(byId.get("tempFiles")!.items.some((i) => i.path === join(tempDir, "dump_test.ts"))).toBe(false);
+      expect(byId.get("tempFiles")!.items.some((i) => i.path === join(tempDir, "smoke1.ts"))).toBe(false);
 
       // P0-5: Omitted/empty selection must be a safe no-op
       const noopRes = await executeUninstallPlan(plan, {}, { env });
@@ -174,6 +182,10 @@ describe("Swarm Uninstall Checklist & Complete Removal", () => {
       expect(existsSync(join(pluginRoot, "package.json"))).toBe(true);
       expect(existsSync(keepTempPath)).toBe(true);
       expect(existsSync(unrelatedTempDir)).toBe(true);
+      expect(existsSync(join(tempDir, "swarm-unrelated"))).toBe(true);
+      expect(existsSync(join(tempDir, "dump_test.ts"))).toBe(true);
+      expect(existsSync(join(tempDir, "smoke1.ts"))).toBe(true);
+      expect(existsSync(join(tempDir, "swarm-probe-1"))).toBe(false);
       expect(existsSync(join(tempDir, "opencode-debug.json"))).toBe(false);
 
       const postChecks = await verifyUninstall(plan, fullSelection, env);
