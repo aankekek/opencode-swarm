@@ -343,6 +343,44 @@ describe("SWARM_RPC_DEF and RPC bridge", () => {
     });
   });
 
+  test("getRoleConfig does not attach an exited or unrelated session to historical swarms", async () => {
+    await withBridgeHarness(async ({ registeredHandlers, registeredTools }) => {
+      const swarmTool = registeredTools.get("swarm")!;
+      const toolCtx = { sessionID: "coord-sess-1" };
+      await swarmTool.execute({ action: "title", title: "Historical role config" }, toolCtx);
+      const before = (await registeredHandlers.getSwarmSnapshot({ sessionId: "coord-sess-1" })) as {
+        swarm: { id: string };
+      };
+      await registeredHandlers.completeSwarm({
+        swarmId: before.swarm.id,
+        callerSessionId: "coord-sess-1",
+        exitSession: true,
+      });
+
+      const exited = (await registeredHandlers.getRoleConfig({ sessionId: "coord-sess-1" })) as {
+        swarmId: string | null;
+        swarmTitle: string | null;
+        swarmStatus: string;
+      };
+      expect(exited).toMatchObject({ swarmId: null, swarmTitle: null, swarmStatus: "idle" });
+
+      const unrelated = (await registeredHandlers.getRoleConfig({ sessionId: "not-a-member" })) as {
+        swarmId: string | null;
+        swarmTitle: string | null;
+        swarmStatus: string;
+      };
+      expect(unrelated).toMatchObject({ swarmId: null, swarmTitle: null, swarmStatus: "idle" });
+
+      // Settings calls without a session identity may still browse history.
+      const settings = (await registeredHandlers.getRoleConfig({})) as {
+        swarmId: string | null;
+        swarmTitle: string | null;
+      };
+      expect(settings.swarmId).toBe(before.swarm.id);
+      expect(settings.swarmTitle).toBe("Historical role config");
+    });
+  });
+
   test("completeSwarm reaches completed and releases locks when a member teardown throws", async () => {
     await withBridgeHarness(async ({ registeredHandlers, registeredTools }) => {
       const swarmTool = registeredTools.get("swarm")!;

@@ -462,10 +462,10 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
           }
         }
       }
-      if (!swarm && !swarmIdArg) {
+      if (!swarm && !sessionIdArg && !swarmIdArg) {
         swarm = db.getActiveSwarms()[0];
       }
-      if (!swarm && !swarmIdArg) {
+      if (!swarm && !sessionIdArg && !swarmIdArg) {
         const latestSummary = db.listSwarms(1)[0];
         if (latestSummary) swarm = db.getSwarm(latestSummary.id);
       }
