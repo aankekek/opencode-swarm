@@ -86,6 +86,9 @@ describe("board snapshot contract", () => {
       expect(typeof snap.raw).toBe("object");
       expect(typeof snap.raw.board).toBe("string");
       expect(snap.raw.board).toContain("hello contract");
+      expect(snap.messages).toHaveLength(1);
+      expect(snap.messages[0].ts).toBeGreaterThan(0);
+      expect(new Date(snap.messages[0].ts).toISOString()).toBe(snap.messages[0].time);
       expect(typeof snap.raw.members).toBe("string");
       const roster = JSON.parse(snap.raw.members);
       expect(roster.members.coordinator).toBeDefined();

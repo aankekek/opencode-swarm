@@ -402,6 +402,7 @@ export async function startBoardServer(deps: BoardServerDeps, port = 0): Promise
               all: p.is_all === 1,
               isAll: p.is_all === 1,
               text: p.body,
+              ts: p.created_at,
               time: new Date(p.created_at).toISOString(),
             };
           }),
