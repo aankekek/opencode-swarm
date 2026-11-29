@@ -1383,9 +1383,11 @@ export const swarmRuntimePlugin = Plugin.define({
       if (member.state === "killed") {
         throw new Error(`[SWARM] Blocked '${toolName}': @${member.name} has been killed.`);
       }
-      if (WRITE_TOOLS.has(toolName) || SHELL_TOOLS.has(toolName)) {
-        incrementActiveTool(event.sessionID);
-      }
+
+      // The active-tool counter is incremented only once every policy check
+      // below has passed. Counting a rejected tool leaked a permanent increment
+      // when the host does not emit session.tool.failed for hook denials, so
+      // waitForQuiesce could never observe quiescence after a kill.
 
       // SEC-H3: For read-only roles, deny write and shell tools or any unapproved tool
       const isReadOnlyRole = member.role === "verifier" || member.role === "monitor" || member.role === "narrator";
@@ -1423,6 +1425,7 @@ export const swarmRuntimePlugin = Plugin.define({
             }
           }
         }
+        if (isKnownWrite || isKnownShell) incrementActiveTool(event.sessionID);
         return;
       }
 
@@ -1436,6 +1439,7 @@ export const swarmRuntimePlugin = Plugin.define({
       if (verdict.decision === "deny") {
         throw new Error(verdict.reason ?? `[SWARM] Blocked '${toolName}' for @${member.name}.`);
       }
+      if (isKnownWrite || isKnownShell) incrementActiveTool(event.sessionID);
     }));
 
     // -----------------------------------------------------------------------

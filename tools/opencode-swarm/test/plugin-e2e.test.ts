@@ -1008,6 +1008,75 @@ describe("Swarm Runtime E2E (1:1 Antigravity + Review 3 Gate)", () => {
     }
   });
 
+  test("a denied tool does not leak the active-tool counter", async () => {
+    const root = mkdtempSync(join(tmpdir(), "swarm-denied-tool-counter-"));
+    const repoDir = join(root, "repo");
+    const dbPath = join(root, "data", "board.db");
+    execFileSync("git", ["init", repoDir], { stdio: "ignore" });
+
+    // "deny" makes evaluateActionForMember reject the shell tool in
+    // tool.execute.before, and the test harness emits no session.tool.failed
+    // for a hook rejection (the case that used to leak the counter).
+    const { ctx, tools, hooks, commands } = createMockContext(repoDir, dbPath, { workerShellPolicy: "deny" });
+    const cleanup = (await swarmRuntimePlugin.setup(ctx)) as () => Promise<void>;
+    let reader: SwarmBoardDB | undefined;
+
+    try {
+      const swarmTool = tools.get("swarm");
+      await commands.get("swarm").execute({
+        sessionID: "sess_coord",
+        prompt: "Denied tool counter test",
+        delivery: "queue",
+      });
+
+      const addRes = JSON.parse(
+        (await swarmTool.execute(
+          { action: "add", name: "w1", brief: "work", workspace: "inherit" },
+          { sessionID: "sess_coord" },
+        )).content,
+      );
+      expect(addRes.ok).toBe(true);
+      const workerSession = addRes.spawned[0].session_id;
+
+      const claimRes = JSON.parse(
+        (await swarmTool.execute({ action: "claim", globs: ["src/**/*.ts"] }, { sessionID: workerSession })).content,
+      );
+      expect(claimRes.ok).toBe(true);
+
+      let denied = false;
+      try {
+        await hooks["tool.execute.before"]({
+          id: "call_denied_shell",
+          tool: "shell",
+          input: { command: "echo nope" },
+          sessionID: workerSession,
+        });
+      } catch {
+        denied = true;
+      }
+      expect(denied).toBe(true);
+
+      // kill waits for quiescence: a leaked increment would make this time out
+      // and leave the lock in pendingKillCleanup instead of releasing it now.
+      const killRes = JSON.parse(
+        (await swarmTool.execute({ action: "kill", name: "w1" }, { sessionID: "sess_coord" })).content,
+      );
+      expect(killRes.ok).toBe(true);
+
+      reader = new SwarmBoardDB(await openSqliteDatabase(dbPath), dirname(dbPath));
+      const swarmId = reader.getActiveSwarms()[0].id;
+      expect(reader.listLocks(swarmId)).toHaveLength(0);
+      reader.close();
+      reader = undefined;
+    } finally {
+      reader?.close();
+      await cleanup();
+      try {
+        rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      } catch {}
+    }
+  });
+
   test("plugin dispose runs deferred kill cleanup instead of dropping it", async () => {
     const root = mkdtempSync(join(tmpdir(), "swarm-dispose-kill-cleanup-"));
     const repoDir = join(root, "repo");
