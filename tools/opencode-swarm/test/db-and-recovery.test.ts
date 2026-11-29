@@ -434,6 +434,57 @@ describe("SwarmBoardDB & Crash Recovery", () => {
     }
   });
 
+  test("recoverPendingProvisions preserves a workspace and session already owned by a member", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "swarm-recover-owned-"));
+    try {
+      const db = new SwarmBoardDB(await openSqliteDatabase(join(dir, "board.db")), dir);
+      const { swarm } = db.createSwarmWithCoordinator({
+        title: "Owned recovery",
+        objective: "Crash after member insert",
+        coordinatorSessionId: "coord_owned",
+        workspaceDir: dir,
+      });
+      const ws = join(dir, "worktrees", swarm.id, "w1");
+      mkdirSync(ws, { recursive: true });
+      writeFileSync(join(ws, "uncommitted.txt"), "keep me", "utf8");
+
+      const rowId = db.insertPendingProvision({
+        swarmId: swarm.id,
+        memberName: "w1",
+        workspaceMode: "share",
+        workspaceDir: ws,
+        workspaceBranch: `swarm/${swarm.id}/w1`,
+      });
+      db.setPendingProvisionSession(rowId, "sess_owned_w1");
+      db.insertMember({
+        swarmId: swarm.id,
+        name: "w1",
+        sessionId: "sess_owned_w1",
+        role: "worker",
+        addedBy: "coordinator",
+        workspaceMode: "share",
+        workspaceDir: ws,
+        workspaceBranch: `swarm/${swarm.id}/w1`,
+        brief: "work",
+        channels: ["main"],
+      });
+
+      const result = recoverPendingProvisions(db, dir, dir);
+
+      expect(result).toEqual({ recovered: 0, orphanSessions: [] });
+      expect(existsSync(ws)).toBe(true);
+      expect(readFileSync(join(ws, "uncommitted.txt"), "utf8")).toBe("keep me");
+      expect(db.getLatestMemberBySession("sess_owned_w1")?.name).toBe("w1");
+      expect(db.listPendingProvisions()).toEqual([]);
+
+      db.close();
+    } finally {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      } catch {}
+    }
+  });
+
   test("recoverPendingProvisions never deletes a workspace outside dataDir and drops the journal row", async () => {
     const dir = mkdtempSync(join(tmpdir(), "swarm-recover-outside-"));
     const outside = mkdtempSync(join(tmpdir(), "swarm-recover-sentinel-"));

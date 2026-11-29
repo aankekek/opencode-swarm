@@ -289,6 +289,17 @@ export function recoverPendingProvisions(
   };
   for (const row of pending) {
     try {
+      // A crash can land after insertMember but before the journal row is
+      // deleted. In that state the member already owns this workspace/session;
+      // recovery must remove only the stale journal row, never the live assets.
+      const owner = row.session_id
+        ? db.getLatestMemberBySession(row.session_id)
+        : db.getMemberByName(row.swarm_id, row.member_name);
+      if (owner) {
+        db.deletePendingProvision(row.id);
+        continue;
+      }
+
       if (!isStrictlyInside(dataDir, row.workspace_dir)) {
         // Outside our data dir: never touch it. Drop the row so we do not
         // retry forever; the directory is not ours to manage.
