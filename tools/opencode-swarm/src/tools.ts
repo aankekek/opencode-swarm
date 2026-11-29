@@ -908,6 +908,19 @@ export async function registerSwarmTools(
         const isVerifierPass = caller.role === "verifier" && /\bPASS\b/i.test(text);
         const isVerifierFail = caller.role === "verifier" && /\bFAIL\b/i.test(text);
 
+        let post: BoardPostRow;
+        try {
+          post = await deps.postToBoard(caller.swarm_id, caller.name, input.channel ?? "main", text);
+        } catch (err) {
+          if (recent[recent.length - 1] === now) {
+            recent.pop();
+          }
+          return toolJson({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+
+        // Completion state belongs to a successful board post. Updating it
+        // before postToBoard let an unknown/archived channel return an error
+        // while still marking the worker and its plan units done.
         if (isDonePost || isVerifierPass) {
           db.setTrackStatus(caller.id, "done");
           if (caller.role === "worker") {
@@ -922,32 +935,31 @@ export async function registerSwarmTools(
           db.setMemberState(caller.id, "waiting", { activity: null, pausedQuota: false });
           emitSwarmChanged({ swarmId: caller.swarm_id, reason: "member_state", handle: caller.name });
         }
+
+        deps.recordWakeSeq(caller.id, post.seq);
         try {
-          const post = await deps.postToBoard(caller.swarm_id, caller.name, input.channel ?? "main", text);
-          deps.recordWakeSeq(caller.id, post.swarm_seq);
           await deps.maybeWakeIdleCoordinator(caller.swarm_id, post);
-          const parsed = parseMentionsFromText(text);
-          const warnings: string[] = [];
-          for (const ch of parsed.channelMentions) {
-            const chRow = db.getChannel(caller.swarm_id, ch);
-            if (!chRow) {
-              warnings.push(`@#${ch} addressed nobody (unknown channel)`);
-            } else if (chRow.archived) {
-              warnings.push(`@#${ch} addressed nobody (archived channel)`);
-            }
-          }
-          return toolJson({
-            ok: true,
-            seq: post.swarm_seq,
-            channel: post.channel,
-            ...(warnings.length > 0 ? { warnings } : {}),
-          });
         } catch (err) {
-          if (recent[recent.length - 1] === now) {
-            recent.pop();
-          }
-          return toolJson({ ok: false, error: err instanceof Error ? err.message : String(err) });
+          // The post is already committed; a wake failure must not report the
+          // post itself as failed and invite a duplicate retry.
+          console.warn("[opencode-swarm] coordinator wake failed after board post:", err);
         }
+        const parsed = parseMentionsFromText(text);
+        const warnings: string[] = [];
+        for (const ch of parsed.channelMentions) {
+          const chRow = db.getChannel(caller.swarm_id, ch);
+          if (!chRow) {
+            warnings.push(`@#${ch} addressed nobody (unknown channel)`);
+          } else if (chRow.archived) {
+            warnings.push(`@#${ch} addressed nobody (archived channel)`);
+          }
+        }
+        return toolJson({
+          ok: true,
+          seq: post.seq,
+          channel: post.channel,
+          ...(warnings.length > 0 ? { warnings } : {}),
+        });
       },
     });
 

@@ -679,6 +679,49 @@ describe("SWARM_RPC_DEF and RPC bridge", () => {
     });
   });
 
+  test("a failed [done] post leaves the worker track and plan unit unfinished", async () => {
+    await withBridgeHarness(async ({ registeredTools, registeredHandlers }) => {
+      const swarmTool = registeredTools.get("swarm")!;
+      const postTool = registeredTools.get("post_message")!;
+      const toolCtx = { sessionID: "coord-sess-1" };
+      await swarmTool.execute({ action: "title", title: "Failed done post" }, toolCtx);
+      const plan = parseToolResult(
+        await swarmTool.execute({ action: "plan", tasks: ["must stay assigned"] }, toolCtx),
+      );
+      const add = parseToolResult(
+        await swarmTool.execute({ action: "add", name: "solo", brief: "work" }, toolCtx),
+      );
+      const workerCtx = { sessionID: add.spawned[0].session_id };
+
+      await swarmTool.execute({ action: "channel", op: "create", channel: "old" }, toolCtx);
+      await swarmTool.execute({ action: "channel", op: "archive", channel: "old" }, toolCtx);
+
+      const failed = parseToolResult(
+        await postTool.execute({ text: "[done] finished", channel: "old" }, workerCtx),
+      );
+      expect(failed.ok).toBe(false);
+      expect(String(failed.error)).toContain("archived");
+
+      let status = parseToolResult(await swarmTool.execute({ action: "status" }, toolCtx));
+      let snapshot = (await registeredHandlers.getSwarmSnapshot({ sessionId: "coord-sess-1" })) as any;
+      expect(snapshot.members.find((m: { name: string }) => m.name === "solo").track_status).toBe("open");
+      expect(status.members.find((m: { name: string }) => m.name === "solo").state).toBe("working");
+      expect(status.tasks.find((t: { id: number }) => t.id === plan.task_ids[0]).status).toBe("assigned");
+      expect(status.done_units).toBe(0);
+
+      const done = parseToolResult(
+        await postTool.execute({ text: "[done] finished", channel: "main" }, workerCtx),
+      );
+      expect(done.ok).toBe(true);
+
+      status = parseToolResult(await swarmTool.execute({ action: "status" }, toolCtx));
+      snapshot = (await registeredHandlers.getSwarmSnapshot({ sessionId: "coord-sess-1" })) as any;
+      expect(snapshot.members.find((m: { name: string }) => m.name === "solo").track_status).toBe("done");
+      expect(status.tasks.find((t: { id: number }) => t.id === plan.task_ids[0]).status).toBe("done");
+      expect(status.done_units).toBe(1);
+    });
+  });
+
   test("status reports zero units and an empty task list with no plan", async () => {
     await withBridgeHarness(async ({ registeredTools }) => {
       const swarmTool = registeredTools.get("swarm")!;
