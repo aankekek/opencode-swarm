@@ -25,7 +25,7 @@ export function validateMemberName(raw: string, role?: string): string {
   ) {
     throw new Error(`Reserved member name "${raw}" cannot be used for a worker.`);
   }
-  if (cleaned === "verifier" && role && role !== "verifier") {
+  if (/^verifier(?:-\d+)?$/i.test(cleaned) && role && role !== "verifier") {
     throw new Error(`Reserved role name "${raw}" can only be used with role "verifier".`);
   }
   if (/^monitor(?:-\d+)?$/.test(cleaned) && role && role !== "monitor") {

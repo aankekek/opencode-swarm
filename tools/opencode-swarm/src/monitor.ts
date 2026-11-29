@@ -9,11 +9,10 @@ export interface MonitorConfig {
 }
 
 export function isVerifierAuthor(authorName: string, member?: MemberRow): boolean {
-  return (
-    member?.role === "verifier" ||
-    authorName === "verifier" ||
-    /^verifier(-\d+)?$/i.test(authorName)
-  );
+  if (member) return member.role === "verifier";
+  // Legacy board rows may predate the member record. Only then fall back to
+  // the reserved verifier naming pattern.
+  return authorName === "verifier" || /^verifier(-\d+)?$/i.test(authorName);
 }
 
 export function isPassAcknowledgementPost(body: string): boolean {
