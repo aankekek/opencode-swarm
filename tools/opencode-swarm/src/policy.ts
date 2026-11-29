@@ -55,18 +55,41 @@ export function looksLikeWriteTool(toolName: string): boolean {
   return WRITE_TOOL_HINT.test(name);
 }
 
+/**
+ * Resolve a role's shell policy without ever widening the host's own shell
+ * permission unless the user opted in with `overrideShellAllow: true`.
+ *
+ * - `"deny"` is always honored (the plugin may always tighten).
+ * - `"allow"` is downgraded to `"ask"` without the opt-in.
+ * - Otherwise the explicit policy wins, falling back to `fallback`.
+ *
+ * Used by both the per-session permission list and the permission.evaluate
+ * verdict so the two can never disagree about what the plugin may grant.
+ */
+export function effectiveShellPolicy(
+  options: PluginOptions,
+  policy: ShellPolicy | undefined,
+  fallback: ShellPolicy,
+): ShellPolicy {
+  if (policy === "deny") return "deny";
+  if (policy === "allow" && options.overrideShellAllow !== true) return "ask";
+  return policy ?? fallback;
+}
+
 export function resolveCoordinatorShellPolicy(options: PluginOptions): ShellPolicy {
-  if (options.coordinatorShellPolicy) return options.coordinatorShellPolicy;
-  const override = options.overrideShellAllow ?? false;
-  return override ? "allow" : "ask";
+  return effectiveShellPolicy(
+    options,
+    options.coordinatorShellPolicy,
+    options.overrideShellAllow === true ? "allow" : "ask",
+  );
 }
 
 export function buildRolePermissions(
   role: MemberRole,
   options: PluginOptions,
 ): Array<{ action: string; resource: string; effect: PermissionEffect }> {
-  const workerShell: ShellPolicy = options.workerShellPolicy ?? "ask";
-  const verifierShell: ShellPolicy = options.verifierShellPolicy ?? "ask";
+  const workerShell: ShellPolicy = effectiveShellPolicy(options, options.workerShellPolicy, "ask");
+  const verifierShell: ShellPolicy = effectiveShellPolicy(options, options.verifierShellPolicy, "ask");
   const coordinatorShell = resolveCoordinatorShellPolicy(options);
 
   if (role === "verifier" || role === "monitor" || role === "narrator") {
@@ -151,7 +174,10 @@ export function evaluateActionForMember(
       };
     }
     if (isShell) {
-      const policy = member.role === "verifier" ? (options.verifierShellPolicy ?? "ask") : "deny";
+      const policy =
+        member.role === "verifier"
+          ? effectiveShellPolicy(options, options.verifierShellPolicy, "ask")
+          : "deny";
       return {
         decision: policy,
         reason: `[SWARM] @${member.name} shell policy is '${policy}'.`,
@@ -183,7 +209,7 @@ export function evaluateActionForMember(
 
   if (member.role === "worker") {
     if (isShell) {
-      const policy = options.workerShellPolicy ?? "ask";
+      const policy = effectiveShellPolicy(options, options.workerShellPolicy, "ask");
       return {
         decision: policy,
         reason: `[SWARM] Worker shell policy is '${policy}'.`,
