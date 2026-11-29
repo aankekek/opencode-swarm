@@ -66,6 +66,8 @@ export interface SwarmMember {
   model?: string;
   variant?: string;
   trackStatus?: string;
+  pausedQuota?: boolean;
+  paused_quota?: boolean;
   ownedGlobs?: string[];
   sessionId?: string;
   session_id?: string;
@@ -119,10 +121,24 @@ export function snapshotSignature(snap: SwarmSnapshot | null): string {
   if (!snap) return "";
   const lastPostId = snap.posts.length > 0 ? String(snap.posts[snap.posts.length - 1]?.id ?? "") : "";
   const members = snap.members
-    .map((m) => `${m.handle}:${m.state}:${m.trackStatus ?? ""}`)
+    .map((m) =>
+      [
+        m.handle,
+        m.state,
+        m.trackStatus ?? "",
+        m.model ?? "",
+        m.variant ?? "",
+        Boolean(m.pausedQuota ?? m.paused_quota) ? "1" : "0",
+        [...(m.ownedGlobs ?? [])].sort().join(","),
+      ].join(":"),
+    )
+    .join("|");
+  const locks = snap.locks
+    .map((l) => `${l.glob}:${l.owner}:${l.acquiredAt ?? ""}`)
     .join("|");
   return [
     snap.swarmId,
+    snap.title,
     snap.status,
     snap.boardUrl ?? "",
     snap.stalled ? "1" : "0",
@@ -130,6 +146,7 @@ export function snapshotSignature(snap: SwarmSnapshot | null): string {
     String(snap.posts.length),
     lastPostId,
     members,
+    locks,
   ].join("\u0000");
 }
 
@@ -182,6 +199,8 @@ export function normalizeSwarmSnapshot(raw: unknown): SwarmSnapshot | null {
     model: typeof m.model === "string" ? m.model : undefined,
     variant: typeof m.variant === "string" ? m.variant : undefined,
     trackStatus: typeof m.track_status === "string" ? m.track_status : m.trackStatus,
+    pausedQuota: Boolean(m.paused_quota),
+    paused_quota: Boolean(m.paused_quota),
     ownedGlobs: Array.isArray(m.owned_globs) ? m.owned_globs : Array.isArray(m.ownedGlobs) ? m.ownedGlobs : [],
     sessionId: typeof m.session_id === "string" ? m.session_id : m.sessionId,
     session_id: typeof m.session_id === "string" ? m.session_id : m.sessionId,
