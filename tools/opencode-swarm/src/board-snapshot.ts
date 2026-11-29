@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -84,14 +84,30 @@ function readCached(filePath: string, maxBytes: number): CachedFile {
 }
 
 function readTail(filePath: string, maxBytes: number): string {
-  const file = readCached(filePath, Number.MAX_SAFE_INTEGER);
-  if (!file.text) return "";
-  if (Buffer.byteLength(file.text, "utf8") <= maxBytes) return file.text;
-  // Keep whole lines where possible; a mid-line cut only affects the first
-  // visible line of the Raw tab.
-  const cut = file.text.slice(file.text.length - maxBytes);
-  const newline = cut.indexOf("\n");
-  return newline >= 0 ? cut.slice(newline + 1) : cut;
+  let fd: number | undefined;
+  try {
+    const stat = statSync(filePath);
+    if (!stat.isFile() || stat.size === 0) return "";
+    const length = Math.min(stat.size, maxBytes);
+    const buffer = Buffer.alloc(length);
+    fd = openSync(filePath, "r");
+    const read = readSync(fd, buffer, 0, length, stat.size - length);
+    const text = buffer.subarray(0, read).toString("utf8");
+    if (read >= stat.size) return text;
+    // The tail began mid-line. Drop that partial first line where possible.
+    const newline = text.indexOf("\n");
+    return newline >= 0 ? text.slice(newline + 1) : text;
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Best-effort close; the read result is still usable.
+      }
+    }
+  }
 }
 
 function parseViewJson(file: CachedFile): { json: unknown; jsonError: ViewJsonError } {

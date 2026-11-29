@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startBoardServer, TOKEN_COOKIE } from "../src/board-server.js";
-import { VIEW_MAX_BYTES } from "../src/board-snapshot.js";
+import { RAW_TAIL_BYTES, VIEW_MAX_BYTES } from "../src/board-snapshot.js";
 import { openSqliteDatabase, SwarmBoardDB } from "../src/db.js";
 
 /**
@@ -175,6 +175,27 @@ describe("board snapshot contract", () => {
       expect(next.unchanged).toBeUndefined();
       expect(next.etag).not.toBe(first.etag);
       expect(next.view.json.headline).toBe("changed");
+    } finally {
+      await board.close();
+    }
+  });
+
+  test("raw board output is byte-bounded and aligned to the next newline", async () => {
+    const board = await makeBoard();
+    try {
+      const boardPath = join(board.swarmDir, "board.jsonl");
+      const hugeFirstLine = `${"x".repeat(RAW_TAIL_BYTES * 4)}\n`;
+      const tail = `${JSON.stringify({ seq: 2, text: "tail-marker" })}\n`;
+      writeFileSync(boardPath, hugeFirstLine + tail, "utf8");
+
+      const snap = await board.get();
+      expect(Buffer.byteLength(snap.raw.board, "utf8")).toBeLessThanOrEqual(RAW_TAIL_BYTES);
+      expect(snap.raw.board).toContain("tail-marker");
+      expect(snap.raw.board.startsWith("{")).toBe(true);
+
+      rmSync(boardPath);
+      const missing = await board.get();
+      expect(missing.raw.board).toBe("");
     } finally {
       await board.close();
     }
