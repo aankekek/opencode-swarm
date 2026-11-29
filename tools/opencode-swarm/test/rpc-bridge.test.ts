@@ -192,6 +192,7 @@ describe("SWARM_RPC_DEF and RPC bridge", () => {
       const killMissing = (await registeredHandlers.killMember({
         swarmId: info.swarmId,
         handle: "nonexistent",
+        callerSessionId: "coord-sess-1",
       })) as { ok: boolean; error?: string };
       expect(killMissing.ok).toBe(false);
       expect(killMissing.error).toBeDefined();
@@ -215,6 +216,7 @@ describe("SWARM_RPC_DEF and RPC bridge", () => {
       // 8. completeSwarm
       const completed = (await registeredHandlers.completeSwarm({
         swarmId: info.swarmId,
+        callerSessionId: "coord-sess-1",
         summary: "All done",
       })) as { ok: boolean };
       expect(completed.ok).toBe(true);
@@ -226,6 +228,118 @@ describe("SWARM_RPC_DEF and RPC bridge", () => {
             (e.payload as { summary?: string }).summary === "All done",
         ),
       ).toBe(true);
+    });
+  });
+
+  test("destructive RPC methods require an authorized coordinator caller", async () => {
+    await withBridgeHarness(async ({ registeredHandlers, registeredTools }) => {
+      const swarmTool = registeredTools.get("swarm")!;
+      const toolCtx = { sessionID: "coord-sess-1" };
+      await swarmTool.execute({ action: "title", title: "RPC authorization" }, toolCtx);
+      const add = parseToolResult(
+        await swarmTool.execute({ action: "add", name: "worker-a", brief: "work" }, toolCtx),
+      );
+      const workerSessionId = add.spawned[0].session_id as string;
+      const before = (await registeredHandlers.getSwarmSnapshot({ sessionId: "coord-sess-1" })) as {
+        swarm: { id: string; status: string };
+        members: Array<{ handle: string; state: string }>;
+      };
+      const swarmId = before.swarm.id;
+
+      const missingCallerKill = (await registeredHandlers.killMember({
+        swarmId,
+        handle: "worker-a",
+      })) as { ok: boolean; error?: string };
+      expect(missingCallerKill.ok).toBe(false);
+      expect(String(missingCallerKill.error)).toContain("callerSessionId");
+
+      const workerKill = (await registeredHandlers.killMember({
+        swarmId,
+        handle: "worker-a",
+        callerSessionId: workerSessionId,
+      })) as { ok: boolean; error?: string };
+      expect(workerKill.ok).toBe(false);
+
+      const missingCallerComplete = (await registeredHandlers.completeSwarm({ swarmId })) as {
+        ok: boolean;
+        error?: string;
+      };
+      expect(missingCallerComplete.ok).toBe(false);
+      expect(String(missingCallerComplete.error)).toContain("callerSessionId");
+
+      const workerComplete = (await registeredHandlers.completeSwarm({
+        swarmId,
+        callerSessionId: workerSessionId,
+      })) as { ok: boolean; error?: string };
+      expect(workerComplete.ok).toBe(false);
+
+      const afterDenied = (await registeredHandlers.getSwarmSnapshot({ swarmId })) as {
+        swarm: { status: string };
+        members: Array<{ handle: string; state: string }>;
+      };
+      expect(afterDenied.swarm.status).toBe("running");
+      expect(afterDenied.members.find((m) => m.handle === "worker-a")?.state).toBe("working");
+
+      const allowedKill = (await registeredHandlers.killMember({
+        swarmId,
+        handle: "worker-a",
+        callerSessionId: "coord-sess-1",
+      })) as { ok: boolean };
+      expect(allowedKill.ok).toBe(true);
+
+      const allowedComplete = (await registeredHandlers.completeSwarm({
+        swarmId,
+        callerSessionId: "coord-sess-1",
+      })) as { ok: boolean };
+      expect(allowedComplete.ok).toBe(true);
+    });
+  });
+
+  test("uninstall RPC requires a fresh single-use confirmation nonce", async () => {
+    await withBridgeHarness(async ({ registeredHandlers }) => {
+      const preview = (await registeredHandlers.previewUninstall({})) as { confirmationNonce?: string };
+      expect(typeof preview.confirmationNonce).toBe("string");
+      expect(preview.confirmationNonce!.length).toBeGreaterThanOrEqual(32);
+
+      const missing = (await registeredHandlers.executeUninstall({ categories: {} })) as {
+        ok: boolean;
+        errors: string[];
+      };
+      expect(missing.ok).toBe(false);
+      expect(missing.errors.join(" ")).toContain("confirmationNonce");
+
+      const wrong = (await registeredHandlers.executeUninstall({
+        categories: {},
+        confirmationNonce: "wrong",
+      })) as { ok: boolean };
+      expect(wrong.ok).toBe(false);
+
+      const realNow = Date.now;
+      let expired: { ok: boolean; errors: string[] };
+      try {
+        Date.now = () => realNow() + 6 * 60_000;
+        expired = (await registeredHandlers.executeUninstall({
+          categories: {},
+          confirmationNonce: preview.confirmationNonce,
+        })) as { ok: boolean; errors: string[] };
+      } finally {
+        Date.now = realNow;
+      }
+      expect(expired.ok).toBe(false);
+      expect(expired.errors.join(" ")).toContain("expired");
+
+      const freshPreview = (await registeredHandlers.previewUninstall({})) as { confirmationNonce: string };
+      const accepted = (await registeredHandlers.executeUninstall({
+        categories: {},
+        confirmationNonce: freshPreview.confirmationNonce,
+      })) as { ok: boolean };
+      expect(accepted.ok).toBe(true);
+
+      const reused = (await registeredHandlers.executeUninstall({
+        categories: {},
+        confirmationNonce: freshPreview.confirmationNonce,
+      })) as { ok: boolean };
+      expect(reused.ok).toBe(false);
     });
   });
 
@@ -265,6 +379,7 @@ describe("SWARM_RPC_DEF and RPC bridge", () => {
 
         const res = (await registeredHandlers.completeSwarm({
           swarmId: before.swarm.id,
+          callerSessionId: "coord-sess-1",
           summary: "partial",
         })) as { ok: boolean; error?: string; swarm_id?: string; status?: string; partial?: boolean };
 
@@ -302,7 +417,11 @@ describe("SWARM_RPC_DEF and RPC bridge", () => {
       expect(running.swarm?.status).toBe("running");
       const swarmId = running.swarm!.id;
 
-      const completed = (await registeredHandlers.completeSwarm({ swarmId, summary: "done" })) as { ok: boolean };
+      const completed = (await registeredHandlers.completeSwarm({
+        swarmId,
+        callerSessionId: "coord-sess-1",
+        summary: "done",
+      })) as { ok: boolean };
       expect(completed.ok).toBe(true);
 
       // (a) a completed/historical swarm with no sessionId must not be invented by the GUI
@@ -899,6 +1018,7 @@ describe("SWARM_RPC_DEF and RPC bridge", () => {
       const rpcKill = (await registeredHandlers.killMember({
         swarmId: (statusBeforeRpc.swarm as { id: string }).id,
         handle: "w-3",
+        callerSessionId: "coord-sess-1",
       })) as { ok: boolean };
       expect(rpcKill.ok).toBe(true);
 

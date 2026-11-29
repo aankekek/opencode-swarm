@@ -65,6 +65,8 @@ describe("OpenCode v2 GUI experimental bundle", () => {
     expect(code).toContain("Auto-spawn verifier");
     expect(code).toContain("previewUninstall");
     expect(code).toContain("executeUninstall");
+    expect(code).toContain("callerSessionId");
+    expect(code).toContain("confirmationNonce");
     expect(code).toContain("Uninstall Swarm Plugin");
     expect(code).not.toContain("node:child_process");
     expect(code).not.toContain("node:fs");

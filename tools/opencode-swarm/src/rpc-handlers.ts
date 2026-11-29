@@ -1,12 +1,15 @@
 import type { Plugin } from "@opencode/plugin";
+import { randomBytes } from "node:crypto";
 import type { SwarmBoardDB } from "./db.js";
 import { formatModelSpec, listAvailableModels, resolveAndValidateModel } from "./models.js";
-import type { SwarmChangedEvent, UninstallSelection } from "./rpc.js";
+import type { SwarmChangedEvent, UninstallResult, UninstallSelection } from "./rpc.js";
 import type { MemberRole, ModelSelection, PendingKillCleanupEntry } from "./types.js";
 import { buildUninstallPlan, executeUninstallPlan } from "./uninstall.js";
 import { cleanupMemberWorkspace } from "./workspace.js";
 
 type PluginContext = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0];
+
+const UNINSTALL_CONFIRMATION_TTL_MS = 5 * 60_000;
 
 function withSwarmId(boardUrl: string, swarmId: string): string {
   if (!boardUrl || !swarmId) return boardUrl;
@@ -63,6 +66,17 @@ export interface RpcHandlerDeps {
 
 export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: Record<string, unknown>) => Promise<unknown>> {
   const { ctx, db } = deps;
+  let uninstallConfirmation: { nonce: string; expiresAt: number } | undefined;
+
+  const uninstallRejected = (error: string): UninstallResult => ({
+    ok: false,
+    removed: [],
+    edited: [],
+    skipped: [],
+    errors: [error],
+    verification: [],
+    nextSteps: [],
+  });
 
   return {
     getBoardInfo: async () => {
@@ -183,9 +197,13 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
       if (deps.isDbClosed()) return { ok: false, error: "Swarm database is closed." };
       const swarmId = typeof args?.swarmId === "string" ? args.swarmId : "";
       const summary = typeof args?.summary === "string" ? args.summary : undefined;
-      const callerSessionId = typeof args?.callerSessionId === "string" ? args.callerSessionId : undefined;
+      const callerSessionId = typeof args?.callerSessionId === "string" ? args.callerSessionId.trim() : "";
+      if (!callerSessionId) return { ok: false, error: "callerSessionId is required." };
       const exitSession = Boolean(args?.exitSession);
       const sessionId = typeof args?.sessionId === "string" ? args.sessionId : callerSessionId;
+      if (sessionId !== callerSessionId) {
+        return { ok: false, error: "sessionId must match callerSessionId." };
+      }
 
       let swarm = swarmId ? db.getSwarm(swarmId) : undefined;
       if (!swarm && exitSession && sessionId) {
@@ -207,11 +225,9 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
         }
         return { ok: false, error: `Swarm '${swarmId}' not found.` };
       }
-      if (callerSessionId) {
-        const caller = db.getActiveMemberBySession(callerSessionId);
-        if (!caller || caller.swarm_id !== swarm.id || caller.role !== "coordinator") {
-          return { ok: false, error: "Only @coordinator may complete the swarm." };
-        }
+      const caller = db.getActiveMemberBySession(callerSessionId);
+      if (!caller || caller.swarm_id !== swarm.id || caller.role !== "coordinator") {
+        return { ok: false, error: "Only @coordinator may complete the swarm." };
       }
 
       const coordMember = db.listMembers(swarm.id, true).find((m) => m.role === "coordinator");
@@ -341,7 +357,8 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
       const swarmId = typeof args?.swarmId === "string" ? args.swarmId : "";
       const handle = typeof args?.handle === "string" ? args.handle : "";
       const reason = typeof args?.reason === "string" ? args.reason : undefined;
-      const callerSessionId = typeof args?.callerSessionId === "string" ? args.callerSessionId : undefined;
+      const callerSessionId = typeof args?.callerSessionId === "string" ? args.callerSessionId.trim() : "";
+      if (!callerSessionId) return { ok: false, error: "callerSessionId is required." };
       const swarm = db.getSwarm(swarmId);
       if (!swarm) {
         return { ok: false, error: `Swarm '${swarmId}' not found.` };
@@ -355,11 +372,13 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
       if (target.role === "coordinator") {
         return { ok: false, error: "Cannot kill @coordinator." };
       }
-      if (callerSessionId) {
-        const caller = db.getActiveMemberBySession(callerSessionId);
-        if (!caller || caller.swarm_id !== swarm.id || (caller.role !== "coordinator" && target.added_by !== caller.name)) {
-          return { ok: false, error: `Only @coordinator or the member that added @${target.name} may kill it.` };
-        }
+      const caller = db.getActiveMemberBySession(callerSessionId);
+      if (
+        !caller ||
+        caller.swarm_id !== swarm.id ||
+        (caller.role !== "coordinator" && target.added_by !== caller.name)
+      ) {
+        return { ok: false, error: `Only @coordinator or the member that added @${target.name} may kill it.` };
       }
       db.setMemberState(target.id, "killed");
       try {
@@ -616,12 +635,28 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
     },
     previewUninstall: async () => {
       const boardUrl = deps.getBoardUrl();
-      return buildUninstallPlan({
-        workspaceRoot: deps.canonicalWorkspaceRoot,
-        boardUrl: boardUrl || undefined,
-      });
+      const nonce = randomBytes(18).toString("hex");
+      uninstallConfirmation = { nonce, expiresAt: Date.now() + UNINSTALL_CONFIRMATION_TTL_MS };
+      return {
+        ...buildUninstallPlan({
+          workspaceRoot: deps.canonicalWorkspaceRoot,
+          boardUrl: boardUrl || undefined,
+        }),
+        confirmationNonce: nonce,
+      };
     },
     executeUninstall: async (args?: Record<string, unknown>) => {
+      const nonce = typeof args?.confirmationNonce === "string" ? args.confirmationNonce.trim() : "";
+      if (!nonce || !uninstallConfirmation || uninstallConfirmation.nonce !== nonce) {
+        return uninstallRejected("A valid confirmationNonce from previewUninstall is required.");
+      }
+      if (Date.now() >= uninstallConfirmation.expiresAt) {
+        uninstallConfirmation = undefined;
+        return uninstallRejected("The uninstall confirmation has expired. Preview the uninstall again.");
+      }
+      // Single-use: consume before any destructive work.
+      uninstallConfirmation = undefined;
+
       const categories = (
         args?.categories && typeof args.categories === "object" && !Array.isArray(args.categories)
           ? args.categories

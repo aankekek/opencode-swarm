@@ -143,6 +143,8 @@ export interface UninstallPlan {
   categories: UninstallPlanCategory[];
   preserved: string[];
   reloadCommands: string[];
+  /** RPC preview only: short-lived, single-use confirmation token. */
+  confirmationNonce?: string;
 }
 
 export interface UninstallVerificationCheck {
@@ -235,13 +237,13 @@ export const SWARM_RPC_DEF = {
       input: optionalObjectSchema<{
         swarmId: string;
         summary?: string;
-        callerSessionId?: string;
+        callerSessionId: string;
         exitSession?: boolean;
         sessionId?: string;
       }>((v) => {
         if (typeof v.swarmId !== "string") return "swarmId must be a string";
-        if (v.callerSessionId !== undefined && typeof v.callerSessionId !== "string") {
-          return "callerSessionId must be a string";
+        if (typeof v.callerSessionId !== "string" || !v.callerSessionId.trim()) {
+          return "callerSessionId is required";
         }
         if (v.exitSession !== undefined && typeof v.exitSession !== "boolean") {
           return "exitSession must be a boolean";
@@ -256,11 +258,11 @@ export const SWARM_RPC_DEF = {
       ),
     },
     killMember: {
-      input: optionalObjectSchema<{ swarmId: string; handle: string; reason?: string; callerSessionId?: string }>((v) => {
+      input: optionalObjectSchema<{ swarmId: string; handle: string; reason?: string; callerSessionId: string }>((v) => {
         if (typeof v.swarmId !== "string") return "swarmId must be a string";
         if (typeof v.handle !== "string") return "handle must be a string";
-        if (v.callerSessionId !== undefined && typeof v.callerSessionId !== "string") {
-          return "callerSessionId must be a string";
+        if (typeof v.callerSessionId !== "string" || !v.callerSessionId.trim()) {
+          return "callerSessionId is required";
         }
         return null;
       }),
@@ -307,15 +309,19 @@ export const SWARM_RPC_DEF = {
     previewUninstall: {
       input: optionalObjectSchema<Record<string, never>>(() => null),
       output: standardSchema<UninstallPlan>((v) =>
-        isObject(v) && Array.isArray(v.categories) && Array.isArray(v.preserved)
+        isObject(v) && Array.isArray(v.categories) && Array.isArray(v.preserved) &&
+        typeof v.confirmationNonce === "string" && v.confirmationNonce.length > 0
           ? null
-          : "output must be UninstallPlan",
+          : "output must be UninstallPlan with confirmationNonce",
       ),
     },
     executeUninstall: {
-      input: optionalObjectSchema<{ categories?: Partial<UninstallSelection> }>((v) => {
+      input: optionalObjectSchema<{ categories?: Partial<UninstallSelection>; confirmationNonce?: string }>((v) => {
         if (v.categories !== undefined && !isObject(v.categories)) {
           return "categories must be an object";
+        }
+        if (typeof v.confirmationNonce !== "string" || !v.confirmationNonce.trim()) {
+          return "confirmationNonce is required";
         }
         return null;
       }),

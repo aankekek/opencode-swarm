@@ -231,7 +231,11 @@ describe("Adversarial Audit P0 & P1 Regressions", () => {
 
       // P0-4: RPC killMember cannot kill coordinator
       const snap = await handlers.getSwarmSnapshot({ sessionId: "sess_coord" });
-      const killCoord = await handlers.killMember({ swarmId: snap.swarm.id, handle: "coordinator" });
+      const killCoord = await handlers.killMember({
+        swarmId: snap.swarm.id,
+        handle: "coordinator",
+        callerSessionId: "sess_coord",
+      });
       expect(killCoord.ok).toBe(false);
 
       // P1-11: verifier cannot self-subscribe to private channel; worker cannot unsubscribe coordinator

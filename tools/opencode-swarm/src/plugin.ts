@@ -1238,6 +1238,7 @@ export const swarmRuntimePlugin = Plugin.define({
         await rpcHandlersRef.completeSwarm({
           swarmId: "",
           exitSession: true,
+          callerSessionId: sessionID,
           sessionId: sessionID,
           summary: "Exited Swarm mode",
         });

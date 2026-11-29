@@ -1546,6 +1546,7 @@ describe("Concurrency, State & Contract Audit Regressions", () => {
       const exitRes = await handlers.completeSwarm({
         swarmId,
         exitSession: true,
+        callerSessionId: "sess_coord",
         sessionId: "sess_coord",
         summary: "User exited",
       });
@@ -1586,6 +1587,7 @@ describe("Concurrency, State & Contract Audit Regressions", () => {
       await handlers.completeSwarm({
         swarmId: firstSnap.swarm.id,
         exitSession: true,
+        callerSessionId: "sess_reenter",
         sessionId: "sess_reenter",
       });
       const exitedSnap = await handlers.getSwarmSnapshot({ sessionId: "sess_reenter" });

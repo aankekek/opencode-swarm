@@ -534,13 +534,15 @@ export default Plugin.define({
 
     const exitSwarmModeForCurrentSession = async () => {
       const sid = currentSessionId();
+      if (!sid) return;
       const activeId = sessionSwarmId() ?? snapshot()?.swarmId ?? "";
       try {
         await getRpc().completeSwarm(
           {
             swarmId: activeId,
             exitSession: true,
-            ...(sid ? { sessionId: sid } : {}),
+            callerSessionId: sid,
+            sessionId: sid,
             summary: "Exited Swarm mode",
           },
           getCallOptions()
@@ -603,8 +605,8 @@ export default Plugin.define({
           loadPlan={async () => {
             return (await getRpc().previewUninstall({}, getCallOptions(30_000))) as UninstallPlan | null;
           }}
-          onExecute={async (categories: Partial<UninstallSelection>) => {
-            return (await getRpc().executeUninstall({ categories }, getCallOptions(120_000))) as UninstallResult | null;
+          onExecute={async (categories: Partial<UninstallSelection>, confirmationNonce: string) => {
+            return (await getRpc().executeUninstall({ categories, confirmationNonce }, getCallOptions(120_000))) as UninstallResult | null;
           }}
           onResetGuiStore={() => {
             store.set(DEFAULT_SWARM_SETTINGS);
@@ -844,7 +846,10 @@ export default Plugin.define({
                 return undefined;
               }}
               onCompleteSwarm={async (swarmId) => {
-                await getRpc().completeSwarm({ swarmId }, getCallOptions());
+                await getRpc().completeSwarm(
+                  { swarmId, callerSessionId: props.session.id },
+                  getCallOptions(),
+                );
                 await refresh();
               }}
               onExitSwarmMode={exitSwarmModeForCurrentSession}

@@ -6,7 +6,7 @@ import { createDismissedFlag } from "./useDismissed.js";
 export interface SwarmUninstallModalProps {
   ctx: SwarmGuiContext;
   loadPlan: () => Promise<UninstallPlan | null>;
-  onExecute: (categories: Partial<UninstallSelection>) => Promise<UninstallResult | null>;
+  onExecute: (categories: Partial<UninstallSelection>, confirmationNonce: string) => Promise<UninstallResult | null>;
   onResetGuiStore: () => void;
   onClose: () => void;
 }
@@ -71,7 +71,7 @@ export function SwarmUninstallModal(props: SwarmUninstallModalProps) {
     setRunning(true);
     setErrorMsg(null);
     try {
-      const res = await props.onExecute(selected());
+      const res = await props.onExecute(selected(), plan()?.confirmationNonce ?? "");
       if (isDismissed()) return;
       if (resetGuiStore()) {
         props.onResetGuiStore();
