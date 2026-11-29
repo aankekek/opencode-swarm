@@ -25,6 +25,17 @@ export function isGitRepo(dir: string): boolean {
   }
 }
 
+/** Mirrors SwarmBoardDB's pid-liveness check without exposing it as public API. */
+function isPidAlive(pid: number | null | undefined): boolean {
+  if (!pid || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err: any) {
+    return err.code === "EPERM";
+  }
+}
+
 export interface ProvisionedWorkspace {
   mode: WorkspaceMode;
   dir: string;
@@ -289,6 +300,23 @@ export function recoverPendingProvisions(
   };
   for (const row of pending) {
     try {
+      // A running swarm owned by another *live* process is not ours to recover:
+      // its member may be mid-spawn, and deleting its worktree or child session
+      // here would corrupt that swarm. A same-process reload (owner_pid ===
+      // process.pid) is still recovered, matching startup reconciliation.
+      const swarm = db.getSwarm(row.swarm_id);
+      if (
+        swarm &&
+        (swarm.status === "running" || swarm.status === "completing") &&
+        swarm.owner_pid !== process.pid &&
+        isPidAlive(swarm.owner_pid)
+      ) {
+        console.warn(
+          `[opencode-swarm] Pending provisioning for @${row.member_name} (${row.swarm_id}) belongs to a live swarm owned by pid ${swarm.owner_pid}; skipping.`,
+        );
+        continue;
+      }
+
       // A crash can land after insertMember but before the journal row is
       // deleted. In that state the member already owns this workspace/session;
       // recovery must remove only the stale journal row, never the live assets.

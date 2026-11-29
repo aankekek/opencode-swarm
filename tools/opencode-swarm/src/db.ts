@@ -383,6 +383,13 @@ export class SwarmBoardDB {
           // Live swarm owned by this exact plugin instance; a different instance id
           // (including a same-process reload) is always stale.
           if (swarm.owner_instance === currentInstance) continue;
+          // A different instance in ANOTHER live process still owns this swarm.
+          // Only a same-process reload (same pid, new instance id) is safe to
+          // reclaim; killing members here would interrupt a healthy swarm in a
+          // second OpenCode window sharing this database.
+          if (swarm.owner_pid !== currentPid && swarm.owner_pid && this.isPidAlive(swarm.owner_pid)) {
+            continue;
+          }
         } else {
           // Legacy row without an instance id. A matching pid means the old plugin
           // instance in this process is gone (reload/duplicate load) -> stale.

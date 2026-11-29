@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -695,6 +696,81 @@ describe("SwarmBoardDB & Crash Recovery", () => {
 
       db.close();
     } finally {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      } catch {}
+    }
+  });
+
+  test("reconcile leaves a running swarm owned by another live process untouched", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "swarm-instance-foreign-live-"));
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    try {
+      expect(child.pid).toBeGreaterThan(0);
+      const sqlite = await openSqliteDatabase(join(dir, "board.db"));
+      const db = new SwarmBoardDB(sqlite, dir);
+      const { swarm, coordinator } = db.createSwarmWithCoordinator({
+        title: "Other Window Swarm",
+        objective: "Foreign live owner",
+        coordinatorSessionId: "coord_foreign",
+        workspaceDir: dir,
+        ownerInstance: "A",
+      });
+      // Simulate another OpenCode window: different instance id AND a live pid.
+      sqlite.prepare("UPDATE swarms SET owner_pid = ? WHERE id = ?").run(child.pid!, swarm.id);
+      const claimed = db.claimLocksAtomic(swarm.id, coordinator.id, "coordinator", ["src/**"]);
+      expect(claimed.claimed).toEqual(["src/**"]);
+
+      const reconciled = db.reconcileStaleSwarmsOnStartup("B");
+
+      expect(reconciled).toEqual([]);
+      expect(db.getSwarm(swarm.id)?.status).toBe("running");
+      expect(db.getMemberById(coordinator.id)?.state).toBe("working");
+      expect(db.listLocks(swarm.id).length).toBe(1);
+      db.close();
+    } finally {
+      child.kill();
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      } catch {}
+    }
+  });
+
+  test("recoverPendingProvisions skips a provision owned by another live process", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "swarm-provision-foreign-live-"));
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    try {
+      expect(child.pid).toBeGreaterThan(0);
+      const sqlite = await openSqliteDatabase(join(dir, "board.db"));
+      const db = new SwarmBoardDB(sqlite, dir);
+      const { swarm } = db.createSwarmWithCoordinator({
+        title: "Mid-spawn Swarm",
+        objective: "Foreign live owner",
+        coordinatorSessionId: "coord_midspawn",
+        workspaceDir: dir,
+        ownerInstance: "A",
+      });
+      sqlite.prepare("UPDATE swarms SET owner_pid = ? WHERE id = ?").run(child.pid!, swarm.id);
+
+      const workspaceDir = join(dir, "worktrees", swarm.id, "worker");
+      mkdirSync(workspaceDir, { recursive: true });
+      writeFileSync(join(workspaceDir, "keep.txt"), "still in use");
+      db.insertPendingProvision({
+        swarmId: swarm.id,
+        memberName: "worker",
+        workspaceMode: "share",
+        workspaceDir,
+        workspaceBranch: `swarm/${swarm.id}/worker`,
+      });
+
+      const result = recoverPendingProvisions(db, dir, dir);
+
+      expect(result).toEqual({ recovered: 0, orphanSessions: [] });
+      expect(existsSync(join(workspaceDir, "keep.txt"))).toBe(true);
+      expect(db.listPendingProvisions().length).toBe(1);
+      db.close();
+    } finally {
+      child.kill();
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
       } catch {}
