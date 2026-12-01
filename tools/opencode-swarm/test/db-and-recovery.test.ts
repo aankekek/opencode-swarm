@@ -298,6 +298,65 @@ describe("SwarmBoardDB & Crash Recovery", () => {
     }
   });
 
+  test("killed owner's lock claimed >60s earlier still gets full post-kill grace window", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "swarm-lock-kill-anchor-"));
+    const dbPath = join(dir, "board.db");
+    try {
+      const sqlite = await openSqliteDatabase(dbPath);
+      const db = new SwarmBoardDB(sqlite, dir);
+      const { swarm } = db.createSwarmWithCoordinator({
+        title: "Kill Anchor Swarm",
+        objective: "Grace window is anchored to kill time",
+        coordinatorSessionId: "coord_sess",
+        workspaceDir: dir,
+      });
+      const w1 = db.insertMember({
+        swarmId: swarm.id,
+        name: "w1",
+        sessionId: "s_w1",
+        role: "worker",
+        addedBy: "coordinator",
+        workspaceMode: "inherit",
+        workspaceDir: dir,
+        brief: "work",
+        state: "working",
+      });
+      const w2 = db.insertMember({
+        swarmId: swarm.id,
+        name: "w2",
+        sessionId: "s_w2",
+        role: "worker",
+        addedBy: "coordinator",
+        workspaceMode: "inherit",
+        workspaceDir: dir,
+        brief: "work2",
+        state: "working",
+      });
+
+      expect(db.claimLocksAtomic(swarm.id, w1.id, w1.name, ["src/a/**"]).claimed).toEqual(["src/a/**"]);
+      // Backdate claimed_at to >60s before kill time
+      sqlite.prepare("UPDATE file_locks SET claimed_at = ? WHERE owner_member_id = ?").run(Date.now() - 65_000, w1.id);
+      db.setMemberState(w1.id, "killed");
+      const killTime = db.getMemberById(w1.id)!.last_active_at;
+
+      // 500ms after kill, the lock must still be protected by the post-kill grace window
+      const earlyClaim = db.claimLocksAtomic(swarm.id, w2.id, w2.name, ["src/a/**"], killTime + 500);
+      expect(earlyClaim.claimed).toEqual([]);
+      expect(earlyClaim.conflicts).toHaveLength(1);
+
+      // Once KILL_LOCK_GRACE_MS elapses after killTime, the lock can be reclaimed
+      const afterGrace = db.claimLocksAtomic(swarm.id, w2.id, w2.name, ["src/a/**"], killTime + 60_001);
+      expect(afterGrace.claimed).toEqual(["src/a/**"]);
+      expect(afterGrace.conflicts).toHaveLength(0);
+
+      db.close();
+    } finally {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    }
+  });
+
   test("reconcileStaleSwarmsOnStartup transitions a stale swarm exactly once", async () => {
     const dir = mkdtempSync(join(tmpdir(), "swarm-reconcile-once-"));
     const dbPath = join(dir, "board.db");

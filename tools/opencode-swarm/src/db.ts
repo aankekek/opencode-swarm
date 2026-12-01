@@ -959,14 +959,17 @@ export class SwarmBoardDB {
       // live (e.g. killed) and the lock has outlived KILL_LOCK_GRACE_MS (the
       // deferred-cleanup safety net case). A live owner keeps its lock however
       // long it has held it.
-      const allMemberIds = new Set(this.listMembers(swarmId, true).map((m) => m.id));
+      const allMembers = this.listMembers(swarmId, true);
+      const memberById = new Map(allMembers.map((m) => [m.id, m]));
       const liveIds = new Set(this.listMembers(swarmId, false).map((m) => m.id));
       const now = Date.now();
       const expiryNow = nowMs ?? now;
       for (const lock of existing) {
         const live = liveIds.has(lock.owner_member_id);
-        const orphaned = !allMemberIds.has(lock.owner_member_id);
-        const expired = !live && expiryNow - lock.claimed_at >= KILL_LOCK_GRACE_MS;
+        const owner = memberById.get(lock.owner_member_id);
+        const orphaned = !owner;
+        const graceAnchor = owner ? Math.max(lock.claimed_at, owner.last_active_at) : lock.claimed_at;
+        const expired = !live && expiryNow - graceAnchor >= KILL_LOCK_GRACE_MS;
         if (orphaned || expired) {
           this.db.prepare(`DELETE FROM file_locks WHERE id = ?`).run(lock.id);
         }
