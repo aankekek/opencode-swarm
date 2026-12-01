@@ -1715,20 +1715,43 @@ export const swarmRuntimePlugin = Plugin.define({
     // registrations, and the owner detaches every member location before it closes the board they read.
     const ownerKey = realpathSync(dataDir);
     const attached = new Set<() => Promise<void>>();
+    let cleanedUp = false;
     const attach = async (memberCtx: Context) => {
+      if (cleanedUp || dbClosed) return async () => {};
       const registrations: unknown[] = [];
-      for (const register of surface) registrations.push(await register(memberCtx));
+      const disposeRegistrations = async () => {
+        for (const registration of registrations) {
+          try {
+            await (registration as { dispose?: () => Promise<void> } | undefined)?.dispose?.();
+          } catch (err) {
+            console.warn("[opencode-swarm] disposing member location registration failed:", err);
+          }
+        }
+      };
+      try {
+        for (const register of surface) {
+          if (cleanedUp || dbClosed) {
+            await disposeRegistrations();
+            return async () => {};
+          }
+          registrations.push(await register(memberCtx));
+        }
+      } catch (err) {
+        await disposeRegistrations();
+        throw err;
+      }
+      if (cleanedUp || dbClosed) {
+        await disposeRegistrations();
+        return async () => {};
+      }
       const detach = async () => {
         if (!attached.delete(detach)) return;
-        for (const registration of registrations) {
-          await (registration as { dispose?: () => Promise<void> } | undefined)?.dispose?.();
-        }
+        await disposeRegistrations();
       };
       attached.add(detach);
       return detach;
     };
 
-    let cleanedUp = false;
     const cleanup = async () => {
       if (cleanedUp) return;
       cleanedUp = true;

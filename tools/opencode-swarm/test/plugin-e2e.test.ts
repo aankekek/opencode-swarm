@@ -392,6 +392,107 @@ describe("Swarm Runtime E2E (1:1 Antigravity + Review 3 Gate)", () => {
     }
   });
 
+  test("member location attach disposes partial registrations when owner cleanup runs mid-await or a registration throws", async () => {
+    const root = mkdtempSync(join(tmpdir(), "swarm-attach-race-"));
+    const repoDir = join(root, "repo");
+    const dbPath = join(root, "data", "board.db");
+    execFileSync("git", ["init", repoDir], { stdio: "ignore" });
+    writeFileSync(join(repoDir, "file.txt"), "base\n");
+    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
+    execFileSync(
+      "git",
+      ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "init"],
+      { cwd: repoDir, stdio: "ignore" },
+    );
+
+    const owner = createMockContext(repoDir, dbPath);
+    const cleanup = (await swarmRuntimePlugin.setup(owner.ctx)) as () => Promise<void>;
+    try {
+      const swarmTool = owner.tools.get("swarm");
+      await swarmTool.execute({ action: "add", name: "m1", brief: "w1", workspace: "share" }, { sessionID: "sess_coord" });
+      await swarmTool.execute({ action: "add", name: "m2", brief: "w2", workspace: "share" }, { sessionID: "sess_coord" });
+      const status = JSON.parse((await swarmTool.execute({ action: "status" }, { sessionID: "sess_coord" })).content);
+      const worktree1 = status.members.find((m: any) => m.name === "m1").workspace_dir;
+      const worktree2 = status.members.find((m: any) => m.name === "m2").workspace_dir;
+
+      // Case 1: Registration throws mid-attach -> earlier registrations must be disposed.
+      const failingMember = createMockContext(worktree1, dbPath);
+      const disposedOnFail: string[] = [];
+      const origToolTransform = failingMember.ctx.tool.transform;
+      failingMember.ctx.tool.transform = async (fn: any) => {
+        await origToolTransform(fn);
+        return {
+          dispose: () => {
+            disposedOnFail.push("tool.transform");
+          },
+        };
+      };
+      const origCmdTransformFail = failingMember.ctx.command.transform;
+      failingMember.ctx.command.transform = async (fn: any) => {
+        await origCmdTransformFail(fn);
+        return {
+          dispose: () => {
+            disposedOnFail.push("command.transform");
+          },
+        };
+      };
+      failingMember.ctx.permission.hook = async () => {
+        throw new Error("permission hook registration boom");
+      };
+
+      await expect(swarmRuntimePlugin.setup(failingMember.ctx)).rejects.toThrow("permission hook registration boom");
+      expect(disposedOnFail).toEqual(["tool.transform"]);
+
+      // Case 2: Owner cleanup() runs while attach() is suspended mid-await -> completed registrations are disposed.
+      const racingMember = createMockContext(worktree2, dbPath);
+      const disposedOnRace: string[] = [];
+      const origRaceToolTransform = racingMember.ctx.tool.transform;
+      racingMember.ctx.tool.transform = async (fn: any) => {
+        await origRaceToolTransform(fn);
+        return {
+          dispose: () => {
+            disposedOnRace.push("tool.transform");
+          },
+        };
+      };
+
+      let releaseHook!: () => void;
+      const hookPaused = new Promise<void>((resolve) => {
+        releaseHook = resolve;
+      });
+      let notifyInHook!: () => void;
+      const inHook = new Promise<void>((resolve) => {
+        notifyInHook = resolve;
+      });
+      const origToolHook = racingMember.ctx.tool.hook;
+      racingMember.ctx.tool.hook = async (name: string, fn: any) => {
+        notifyInHook();
+        await hookPaused;
+        await origToolHook(name, fn);
+        return {
+          dispose: () => {
+            disposedOnRace.push(`tool.hook:${name}`);
+          },
+        };
+      };
+
+      const attachPromise = swarmRuntimePlugin.setup(racingMember.ctx);
+      await inHook;
+      const cleanupPromise = cleanup();
+      releaseHook();
+      const detach = (await attachPromise) as () => Promise<void>;
+      await cleanupPromise;
+
+      expect(disposedOnRace).toEqual(["tool.transform", "tool.hook:execute.before"]);
+      await detach();
+    } finally {
+      await cleanup();
+      try {
+        rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      } catch {}
+    }
+  });
+
   test("completion contains a failing member teardown and always ends completed", async () => {
     const root = mkdtempSync(join(tmpdir(), "swarm-complete-fail-"));
     const repoDir = join(root, "repo");
