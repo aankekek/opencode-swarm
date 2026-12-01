@@ -517,6 +517,17 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
       const swarmIdArg = typeof args?.swarmId === "string" ? args.swarmId : undefined;
       const sessionIdArg = typeof args?.sessionId === "string" ? args.sessionId : undefined;
 
+      if (deps.isDbClosed()) {
+        return {
+          ok: false,
+          role: roleArg,
+          model: modelArg,
+          switchedMembers: [],
+          rerunMembers: [],
+          error: "Swarm database is closed.",
+        };
+      }
+
       if (!["coordinator", "worker", "verifier", "monitor", "narrator"].includes(roleArg)) {
         return {
           ok: false,
@@ -561,12 +572,13 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
         const member = db.getActiveMemberBySession(sessionIdArg);
         if (member) swarm = db.getSwarm(member.swarm_id);
       }
-      if (!swarm && !swarmIdArg) {
+      if (!swarm && !sessionIdArg && !swarmIdArg) {
         swarm = db.getActiveSwarms()[0];
       }
 
       const switchedMembers: string[] = [];
       const rerunMembers: string[] = [];
+      const switchErrors: string[] = [];
       if (swarm) {
         const liveRoleMembers = db
           .listMembers(swarm.id, false)
@@ -583,12 +595,16 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
           if (memberSpec === spec && m.paused_quota !== 1) {
             continue;
           }
-          const res = await deps.switchMemberModelInPlace(swarm.id, m.name, spec, undefined, {
-            interruptAndRerunIfWorking: true,
-          });
-          switchedMembers.push(m.name);
-          if (res.rerun) {
-            rerunMembers.push(m.name);
+          try {
+            const res = await deps.switchMemberModelInPlace(swarm.id, m.name, spec, undefined, {
+              interruptAndRerunIfWorking: true,
+            });
+            switchedMembers.push(m.name);
+            if (res.rerun) {
+              rerunMembers.push(m.name);
+            }
+          } catch (err) {
+            switchErrors.push(`@${m.name}: ${err instanceof Error ? err.message : String(err)}`);
           }
         }
       }
@@ -612,6 +628,17 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
         handle: roleArg,
         summary: spec,
       });
+
+      if (switchErrors.length > 0) {
+        return {
+          ok: false,
+          role: roleArg,
+          model: spec,
+          switchedMembers,
+          rerunMembers,
+          error: switchErrors.join("; "),
+        };
+      }
 
       return {
         ok: true,

@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SwarmBoardDB } from "../src/db.js";
+import { openSqliteDatabase, SwarmBoardDB } from "../src/db.js";
 import { COORDINATOR_PROTOCOL } from "../src/prompts.js";
 import { SWARM_RPC_DEF } from "../src/rpc.js";
+import { createRpcHandlers } from "../src/rpc-handlers.js";
 import { swarmRuntimePlugin } from "../src/plugin.js";
 
 type RpcHandler = (args?: Record<string, unknown>) => Promise<unknown>;
@@ -1132,6 +1133,107 @@ describe("SWARM_RPC_DEF and RPC bridge", () => {
       expect(tasks.find((t) => t.id === ids[0])?.status).toBe("done");
       expect(tasks.find((t) => t.id === ids[1])?.status).toBe("done");
       expect(tasks.find((t) => t.id === ids[2])?.status).toBe("open");
+    });
+  });
+
+  test("setRoleModel handles closed DB, isolates per-member switch errors, and avoids cross-session fallback", async () => {
+    // 1. isDbClosed() guard + partial switchMemberModelInPlace failure
+    const tempDir = mkdtempSync(join(tmpdir(), "swarm-setrole-"));
+    try {
+      const db = new SwarmBoardDB(await openSqliteDatabase(":memory:"), tempDir);
+      const { swarm } = db.createSwarmWithCoordinator({
+        title: "Role Switch Test",
+        objective: "Test partial failures",
+        coordinatorSessionId: "sess-coord",
+        workspaceDir: tempDir,
+      });
+      db.insertMember({
+        swarmId: swarm.id,
+        name: "w1",
+        sessionId: "sess-w1",
+        role: "worker",
+        addedBy: "coordinator",
+        workspaceMode: "inherit",
+        workspaceDir: tempDir,
+        brief: "b1",
+      });
+      db.insertMember({
+        swarmId: swarm.id,
+        name: "w2",
+        sessionId: "sess-w2",
+        role: "worker",
+        addedBy: "coordinator",
+        workspaceMode: "inherit",
+        workspaceDir: tempDir,
+        brief: "b2",
+      });
+
+      let closed = false;
+      const emitted: Array<{ reason: string }> = [];
+      const handlers = createRpcHandlers({
+        db,
+        isDbClosed: () => closed,
+        ctx: {
+          model: {
+            list: async () => [
+              { providerID: "openai", id: "gpt-5.4", enabled: true, status: "active", variants: [{ id: "high" }] },
+            ],
+            default: async () => ({ providerID: "openai", modelID: "gpt-5.4" }),
+          },
+          session: { switchModel: async () => {} },
+        } as any,
+        getBoardUrl: () => "http://127.0.0.1:0",
+        getBoardToken: () => "tok",
+        canonicalWorkspaceRoot: tempDir,
+        roleModels: {},
+        persistRoleModels: () => {},
+        getAutoSpawnVerifier: () => true,
+        setAutoSpawnVerifier: () => {},
+        emitSwarmChanged: (ev) => emitted.push({ reason: ev.reason }),
+        resolveWaiterAborted: () => {},
+        waitForQuiesce: async () => true,
+        pendingKillCleanup: new Map(),
+        switchMemberModelInPlace: async (_sid, name) => {
+          if (name === "w1") throw new Error("session vanished");
+          return { name, model: "openai/gpt-5.4#high", preserved_history: true, rerun: true };
+        },
+        beforeUninstallRuntimeDataDelete: async () => {},
+      });
+
+      const partial = (await handlers.setRoleModel({
+        role: "worker",
+        model: "openai/gpt-5.4#high",
+        swarmId: swarm.id,
+      })) as { ok: boolean; switchedMembers: string[]; rerunMembers: string[]; error?: string };
+      expect(partial.ok).toBe(false);
+      expect(partial.switchedMembers).toEqual(["w2"]);
+      expect(partial.rerunMembers).toEqual(["w2"]);
+      expect(partial.error).toContain("@w1: session vanished");
+      expect(emitted.some((e) => e.reason === "role_model_changed")).toBe(true);
+
+      closed = true;
+      const closedRes = (await handlers.setRoleModel({
+        role: "worker",
+        model: "openai/gpt-5.4#high",
+      })) as { ok: boolean; error?: string };
+      expect(closedRes.ok).toBe(false);
+      expect(closedRes.error).toContain("closed");
+      db.close();
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+
+    // 2. Non-member sessionId does not fall back to another active swarm
+    await withBridgeHarness(async ({ registeredTools, registeredHandlers }) => {
+      const swarmTool = registeredTools.get("swarm")!;
+      await swarmTool.execute({ action: "add", name: "w1", brief: "work" }, { sessionID: "coord-sess-1" });
+      const res = (await registeredHandlers.setRoleModel({
+        role: "worker",
+        model: "openai/gpt-5.4",
+        sessionId: "unrelated-session",
+      })) as { ok: boolean; switchedMembers: string[] };
+      expect(res.ok).toBe(true);
+      expect(res.switchedMembers).toEqual([]);
     });
   });
 });
