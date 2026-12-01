@@ -2426,4 +2426,91 @@ describe("Concurrency, State & Contract Audit Regressions", () => {
       } catch {}
     }
   });
+
+  test("completeSwarm with exitSession succeeds for coordinator after swarm is already completed and rejects non-coordinators", async () => {
+    const root = mkdtempSync(join(tmpdir(), "swarm-exit-after-complete-"));
+    const repoDir = join(root, "repo");
+    const dbPath = join(root, "data", "board.db");
+    execFileSync("git", ["init", repoDir], { stdio: "ignore" });
+
+    const updatedPermissions: Array<{ sessionID: string; permissions?: unknown[] }> = [];
+    const emittedEvents: Array<{ evName: string; payload: any }> = [];
+    const { ctx, tools } = createHarness(repoDir, dbPath);
+    const origUpdate = ctx.session.update;
+    ctx.session.update = async (input: { sessionID: string; permissions?: unknown[] }) => {
+      updatedPermissions.push(input);
+      return origUpdate(input);
+    };
+    const origRegister = (ctx as any).rpc?.register;
+    if (origRegister) {
+      (ctx as any).rpc.register = async (def: any, handlersArg: any) => {
+        const reg = await origRegister(def, handlersArg);
+        const origEmit = reg?.events?.emit;
+        if (reg?.events) {
+          reg.events.emit = (evName: string, payload: unknown) => {
+            emittedEvents.push({ evName, payload });
+            return origEmit?.(evName, payload);
+          };
+        }
+        return reg;
+      };
+    }
+
+    const cleanup = (await swarmRuntimePlugin.setup(ctx)) as () => Promise<void>;
+    try {
+      const handlers = (ctx as any)._rpcHandlers;
+      const swarmTool = tools.get("swarm");
+      await swarmTool.execute({ action: "add", name: "w1", brief: "Work" }, { sessionID: "sess_coord" });
+
+      const snapBefore = await handlers.getSwarmSnapshot({ sessionId: "sess_coord" });
+      const swarmId = snapBefore.swarm.id as string;
+
+      const completed = await handlers.completeSwarm({
+        swarmId,
+        callerSessionId: "sess_coord",
+        sessionId: "sess_coord",
+      });
+      expect(completed.ok).toBe(true);
+      expect(completed.status).toBe("completed");
+
+      const nonCoordExit = await handlers.completeSwarm({
+        swarmId,
+        exitSession: true,
+        callerSessionId: "sess_other",
+        sessionId: "sess_other",
+      });
+      expect(nonCoordExit.ok).toBe(false);
+
+      updatedPermissions.length = 0;
+      emittedEvents.length = 0;
+
+      const exitAfter = await handlers.completeSwarm({
+        swarmId,
+        exitSession: true,
+        callerSessionId: "sess_coord",
+        sessionId: "sess_coord",
+        summary: "User exited after completion",
+      });
+      expect(exitAfter.ok).toBe(true);
+      expect(exitAfter.status).toBe("completed");
+      expect(
+        updatedPermissions.some(
+          (u) => u.sessionID === "sess_coord" && Array.isArray(u.permissions) && u.permissions.length === 0,
+        ),
+      ).toBe(true);
+      expect(
+        emittedEvents.some(
+          (e) => e.evName === "changed" && e.payload?.reason === "session_exited" && e.payload?.handle === "sess_coord",
+        ),
+      ).toBe(true);
+
+      const snapAfter = await handlers.getSwarmSnapshot({ sessionId: "sess_coord" });
+      expect(snapAfter.swarm).toBeNull();
+    } finally {
+      await cleanup();
+      try {
+        rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      } catch {}
+    }
+  });
 });

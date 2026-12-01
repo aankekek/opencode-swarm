@@ -1235,13 +1235,20 @@ export const swarmRuntimePlugin = Plugin.define({
 
     const exitSessionSwarm = async (sessionID: string) => {
       if (rpcHandlersRef?.completeSwarm) {
-        await rpcHandlersRef.completeSwarm({
+        const res = (await rpcHandlersRef.completeSwarm({
           swarmId: "",
           exitSession: true,
           callerSessionId: sessionID,
           sessionId: sessionID,
           summary: "Exited Swarm mode",
-        });
+        })) as { ok?: boolean; error?: string } | undefined;
+        if (res?.ok === false) {
+          await ctx.session.synthetic({
+            sessionID,
+            text: `[swarm] Could not exit Swarm mode: ${res.error ?? "unknown error"}`,
+          });
+          return;
+        }
       } else {
         exitedSessionSwarm.set(sessionID, "*");
         try {

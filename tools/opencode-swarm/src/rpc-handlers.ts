@@ -225,15 +225,13 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
         }
         return { ok: false, error: `Swarm '${swarmId}' not found.` };
       }
-      const caller = db.getActiveMemberBySession(callerSessionId);
-      if (!caller || caller.swarm_id !== swarm.id || caller.role !== "coordinator") {
-        return { ok: false, error: "Only @coordinator may complete the swarm." };
-      }
-
       const coordMember = db.listMembers(swarm.id, true).find((m) => m.role === "coordinator");
       const coordSessionId = coordMember?.session_id ?? sessionId;
 
       if (exitSession && swarm.status !== "running") {
+        if (!coordMember || coordMember.session_id !== callerSessionId) {
+          return { ok: false, error: "Only @coordinator may complete the swarm." };
+        }
         if (sessionId) {
           deps.markSessionSwarmExited?.(sessionId, swarm.id);
         }
@@ -251,6 +249,11 @@ export function createRpcHandlers(deps: RpcHandlerDeps): Record<string, (args?: 
           summary,
         });
         return { ok: true, swarm_id: swarm.id, status: swarm.status };
+      }
+
+      const caller = db.getActiveMemberBySession(callerSessionId);
+      if (!caller || caller.swarm_id !== swarm.id || caller.role !== "coordinator") {
+        return { ok: false, error: "Only @coordinator may complete the swarm." };
       }
 
       // Completion contract: teardown is best-effort per step and always attempts
