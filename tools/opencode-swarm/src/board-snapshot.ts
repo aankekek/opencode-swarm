@@ -94,9 +94,15 @@ function readTail(filePath: string, maxBytes: number): string {
     const read = readSync(fd, buffer, 0, length, stat.size - length);
     const text = buffer.subarray(0, read).toString("utf8");
     if (read >= stat.size) return text;
-    // The tail began mid-line. Drop that partial first line where possible.
+    // The tail began mid-line. Drop that partial first line where possible,
+    // but keep an oversized final line whose only newline is its trailing terminator.
     const newline = text.indexOf("\n");
-    return newline >= 0 ? text.slice(newline + 1) : text;
+    const trailingTerminatorStart = text.endsWith("\r\n")
+      ? text.length - 2
+      : text.endsWith("\n")
+        ? text.length - 1
+        : text.length;
+    return newline >= 0 && newline < trailingTerminatorStart ? text.slice(newline + 1) : text;
   } catch {
     return "";
   } finally {

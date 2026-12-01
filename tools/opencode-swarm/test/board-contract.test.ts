@@ -201,6 +201,23 @@ describe("board snapshot contract", () => {
     }
   });
 
+  test("raw board preserves an oversized final JSONL line instead of returning empty string", async () => {
+    const board = await makeBoard();
+    try {
+      const boardPath = join(board.swarmDir, "board.jsonl");
+      const firstLine = `${JSON.stringify({ seq: 1, text: "earlier" })}\n`;
+      const oversizedFinal = `${JSON.stringify({ seq: 2, body: "z".repeat(RAW_TAIL_BYTES) + "-final-marker" })}\n`;
+      writeFileSync(boardPath, firstLine + oversizedFinal, "utf8");
+
+      const snap = await board.get();
+      expect(snap.raw.board.length).toBeGreaterThan(0);
+      expect(Buffer.byteLength(snap.raw.board, "utf8")).toBeLessThanOrEqual(RAW_TAIL_BYTES);
+      expect(snap.raw.board).toContain("-final-marker");
+    } finally {
+      await board.close();
+    }
+  });
+
   test("does not serve the reference sidecar from the pane asset directory", async () => {
     const board = await makeBoard();
     try {
