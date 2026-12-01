@@ -514,4 +514,82 @@ describe("Adversarial Audit P0 & P1 Regressions", () => {
 
     rmSync(root, { recursive: true, force: true });
   });
+
+  test("checkPendingWakePosts ignores unknown and archived @#channel mentions while matching active ones", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "swarm-ch-mentions-"));
+    try {
+      const sqlite = await openSqliteDatabase(join(dir, "board.db"));
+      const db = new SwarmBoardDB(sqlite, dir);
+      const { swarm, coordinator } = db.createSwarmWithCoordinator({
+        title: "Channel Mentions",
+        objective: "Ignore unknown and archived channels",
+        coordinatorSessionId: "sess-coord",
+        workspaceDir: dir,
+      });
+      db.insertMember({
+        swarmId: swarm.id,
+        name: "w1",
+        sessionId: "sess-w1",
+        role: "worker",
+        addedBy: "coordinator",
+        workspaceMode: "inherit",
+        workspaceDir: dir,
+        brief: "poster",
+      });
+      const w2 = db.insertMember({
+        swarmId: swarm.id,
+        name: "w2",
+        sessionId: "sess-w2",
+        role: "worker",
+        addedBy: "coordinator",
+        workspaceMode: "inherit",
+        workspaceDir: dir,
+        brief: "subscriber",
+      });
+
+      db.createChannel(swarm.id, "archived-ch", "old", "w1");
+      db.subscribeMemberToChannel(swarm.id, "archived-ch", w2.id);
+      db.archiveChannel(swarm.id, "archived-ch");
+
+      db.createChannel(swarm.id, "live-ch", "active", "w1");
+      db.subscribeMemberToChannel(swarm.id, "live-ch", w2.id);
+
+      db.addPost({
+        swarmId: swarm.id,
+        channel: "main",
+        authorName: "w1",
+        mentions: [],
+        channelMentions: ["nonexistent"],
+        isAll: false,
+        body: "@#nonexistent hello",
+      });
+      db.addPost({
+        swarmId: swarm.id,
+        channel: "main",
+        authorName: "w1",
+        mentions: [],
+        channelMentions: ["archived-ch"],
+        isAll: false,
+        body: "@#archived-ch hello",
+      });
+      const livePost = db.addPost({
+        swarmId: swarm.id,
+        channel: "main",
+        authorName: "w1",
+        mentions: [],
+        channelMentions: ["live-ch"],
+        isAll: false,
+        body: "@#live-ch hello",
+      });
+
+      const coordMatches = checkPendingWakePosts(db, coordinator, 0, true);
+      const w2Matches = checkPendingWakePosts(db, w2, 0, true);
+      expect(coordMatches.map((p) => p.swarm_seq)).toEqual([livePost.swarm_seq]);
+      expect(w2Matches.map((p) => p.swarm_seq)).toEqual([livePost.swarm_seq]);
+
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

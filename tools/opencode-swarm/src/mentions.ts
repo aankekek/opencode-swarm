@@ -139,6 +139,22 @@ export function checkPendingWakePosts(
     return others;
   }
 
+  const myChannels = isGlobalRole
+    ? []
+    : Array.isArray(channelsFilter)
+      ? channelsFilter
+      : db.getMemberChannels(member.swarm_id, member.id);
+  const activeChannelCache = new Map<string, boolean>();
+  const isActiveChannel = (ch: string): boolean => {
+    let active = activeChannelCache.get(ch);
+    if (active === undefined) {
+      const chRow = db.getChannel(member.swarm_id, ch);
+      active = Boolean(chRow && !chRow.archived);
+      activeChannelCache.set(ch, active);
+    }
+    return active;
+  };
+
   return others.filter((p) => {
     if (p.is_all === 1) return true;
     const mentions = safeParseStringArray(p.mentions_json);
@@ -147,9 +163,7 @@ export function checkPendingWakePosts(
     }
     const chMentions = safeParseStringArray(p.channel_mentions_json);
     if (chMentions.length > 0) {
-      if (isGlobalRole) return true;
-      const myChannels = Array.isArray(channelsFilter) ? channelsFilter : db.getMemberChannels(member.swarm_id, member.id);
-      return chMentions.some((ch) => myChannels.includes(ch));
+      return chMentions.some((ch) => isActiveChannel(ch) && (isGlobalRole || myChannels.includes(ch)));
     }
     return false;
   });
